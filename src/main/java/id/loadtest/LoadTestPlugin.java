@@ -49,8 +49,8 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor, Liste
     private static final double MIN_SAFE_TPS = 10.0;
     private static final double WALK_SPEED_PER_TICK = 0.215;
     private static final double SPRINT_SPEED_PER_TICK = 0.28;
-    private static final double SPAWN_SPREAD_BLOCKS = 20.0;
-    private static final double MAX_RADIUS_BLOCKS = 48.0;
+    private static final double SPAWN_SPREAD_BLOCKS = 5.0;
+    private static final double MAX_RADIUS_BLOCKS = 12.0;
     private static final double MAX_RADIUS_SQ = MAX_RADIUS_BLOCKS * MAX_RADIUS_BLOCKS;
     private static final double GRAVITY = 0.08;
     private static final double MAX_FALL_SPEED = -0.78;
@@ -80,7 +80,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor, Liste
             command.setExecutor(this);
         }
         Bukkit.getPluginManager().registerEvents(this, this);
-        getLogger().info("ServerLoadTest 1.4.0 (Paper 1.20.1, kebal + auto accept TP + smooth move) aktif.");
+        getLogger().info("ServerLoadTest 1.4.1 (Paper 1.20.1, kebal + auto accept TP + smooth move) aktif.");
     }
 
     @Override
