@@ -1,10 +1,10 @@
 plugins {
     java
-    id("io.papermc.paperweight.userdev") version "1.7.7"
+    id("io.papermc.paperweight.userdev") version "1.5.5"
 }
 
 group = "id.loadtest"
-version = "1.2.0"
+version = "1.3.0"
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(17))
@@ -18,8 +18,13 @@ tasks {
     assemble {
         dependsOn(reobfJar)
     }
+
     compileJava {
         options.encoding = "UTF-8"
         options.release.set(17)
+    }
+
+    processResources {
+        filteringCharset = "UTF-8"
     }
 }
