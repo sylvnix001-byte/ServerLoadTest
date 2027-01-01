@@ -32,7 +32,7 @@ jobs:
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: ServerLoadTest-1.4.0
+          name: ServerLoadTest-1.4.1
           path: |
             build/libs/ServerLoadTest-*.jar
             !build/libs/*-dev.jar
