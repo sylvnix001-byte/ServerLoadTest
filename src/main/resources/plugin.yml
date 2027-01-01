@@ -1,8 +1,8 @@
 name: ServerLoadTest
-version: 1.2.0
+version: 1.3.0
 main: id.loadtest.LoadTestPlugin
 api-version: '1.20'
-description: Simulasi login massal hingga 600 entitas ServerPlayer yang bergerak untuk Paper 1.20.1.
+description: Simulasi login massal hingga 600 entitas ServerPlayer yang berjalan dan berlari mulus untuk Paper 1.20.1.
 commands:
   loadtest:
     description: Jalankan, pantau, atau hentikan simulasi bot pemain.
