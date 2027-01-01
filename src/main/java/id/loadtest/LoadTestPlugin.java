@@ -10,12 +10,18 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -30,11 +36,15 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.craftbukkit.v1_20_R1.CraftServer;
 import org.bukkit.craftbukkit.v1_20_R1.CraftWorld;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
-public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
+public class LoadTestPlugin extends JavaPlugin implements CommandExecutor, Listener {
     private static final int MAX_BOTS = 600;
     private static final double MIN_SAFE_TPS = 10.0;
     private static final double WALK_SPEED_PER_TICK = 0.215;
@@ -47,7 +57,10 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
     private static final double JUMP_VELOCITY = 0.42;
 
     private final List<BotAgent> bots = new ArrayList<>();
+    private final Set<UUID> botUuids = new HashSet<>();
     private final Random random = new Random();
+    private final AtomicInteger teleportAccepts = new AtomicInteger(0);
+    private int respawnCount = 0;
 
     private MinecraftServer nmsServer;
     private ServerLevel nmsLevel;
@@ -66,12 +79,21 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
         if (command != null) {
             command.setExecutor(this);
         }
-        getLogger().info("ServerLoadTest 1.3.0 (Paper 1.20.1, maks 600 bot, smooth move) aktif.");
+        Bukkit.getPluginManager().registerEvents(this, this);
+        getLogger().info("ServerLoadTest 1.4.0 (Paper 1.20.1, kebal + auto accept TP + smooth move) aktif.");
     }
 
     @Override
     public void onDisable() {
         stopAndCleanup(null);
+    }
+
+    // Pastikan bot tidak pernah menerima damage (jatuh, mob, suffocation, dll.)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
+    public void onBotDamage(EntityDamageEvent event) {
+        if (botUuids.contains(event.getEntity().getUniqueId())) {
+            event.setCancelled(true);
+        }
     }
 
     @Override
@@ -105,6 +127,9 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
         nmsLevel = ((CraftWorld) bukkitWorld).getHandle();
 
         bots.clear();
+        botUuids.clear();
+        teleportAccepts.set(0);
+        respawnCount = 0;
         nextBotIndex = 0;
         startedAtMs = System.currentTimeMillis();
 
@@ -163,6 +188,9 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
                     ? agent.handle.getGameProfile().getName()
                     : "unknown";
                 getLogger().warning("Error pada bot " + botName + ": " + t.getMessage());
+                if (agent.handle != null) {
+                    botUuids.remove(agent.handle.getUUID());
+                }
                 iterator.remove();
             }
         }
@@ -195,15 +223,23 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
         player.setMaxUpStep(1.0f);
         player.setNoGravity(false);
         player.setInvulnerable(true);
+        player.setHealth(player.getMaxHealth());
+        player.fallDistance = 0.0f;
         player.setSprinting(true);
 
+        AtomicReference<ServerPlayer> playerRef = new AtomicReference<>(player);
         Connection connection = new Connection(PacketFlow.SERVERBOUND);
-        connection.channel = new DummyEmbeddedChannel();
+        connection.channel = new DummyEmbeddedChannel(this, playerRef, teleportAccepts);
         connection.address = DummyEmbeddedChannel.LOCAL_ADDR;
 
+        botUuids.add(uuid);
         server.getPlayerList().placeNewPlayer(connection, player);
 
-        // Pastikan posisi awal & rotasi langsung tersinkronisasi agar tidak memicu teleport ulang
+        // Pastikan health penuh dan kebal setelah event join selesai diproses plugin lain
+        player.setHealth(player.getMaxHealth());
+        player.setInvulnerable(true);
+        player.fallDistance = 0.0f;
+
         syncRotations(player, spawnLoc.getYaw());
         player.xo = player.getX();
         player.yo = player.getY();
@@ -216,6 +252,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
         player.setSprinting(sprinting);
         return new BotAgent(
             player,
+            playerRef,
             spawnLoc.getYaw(),
             20 + random.nextInt(50),
             sprinting,
@@ -232,24 +269,38 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
             return;
         }
 
+        // Jaga agar bot selalu kebal, tidak menerima fall damage, dan darah penuh
+        player.setInvulnerable(true);
+        player.fallDistance = 0.0f;
+
         if (!player.isAlive()) {
             if (player.deathTime < 20) {
                 return;
             }
-            Location respawnLoc = randomSurfaceLocation(bukkitWorld, baseSpawn, SPAWN_SPREAD_BLOCKS);
+            respawnCount++;
+            Location currentLoc = new Location(
+                bukkitWorld,
+                player.getX(),
+                player.getY(),
+                player.getZ(),
+                agent.yaw,
+                0.0f
+            );
             ServerPlayer respawned = nmsServer.getPlayerList().respawn(
                 player,
                 nmsLevel,
                 false,
-                respawnLoc,
+                currentLoc,
                 false,
                 PlayerRespawnEvent.RespawnReason.DEATH
             );
             respawned.setMaxUpStep(1.0f);
             respawned.setNoGravity(false);
             respawned.setInvulnerable(true);
+            respawned.setHealth(respawned.getMaxHealth());
+            respawned.fallDistance = 0.0f;
             respawned.setSprinting(agent.sprinting);
-            syncRotations(respawned, respawnLoc.getYaw());
+            syncRotations(respawned, agent.yaw);
             respawned.xo = respawned.getX();
             respawned.yo = respawned.getY();
             respawned.zo = respawned.getZ();
@@ -258,8 +309,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
             }
 
             agent.handle = respawned;
-            agent.yaw = respawnLoc.getYaw();
-            agent.ticksUntilTurn = 20 + random.nextInt(50);
+            agent.playerRef.set(respawned);
             agent.verticalVelocity = 0.0;
             agent.lastX = respawned.getX();
             agent.lastZ = respawned.getZ();
@@ -267,7 +317,6 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
             return;
         }
 
-        // Simpan posisi sebelumnya untuk perhitungan delta ServerEntity
         double prevX = player.getX();
         double prevY = player.getY();
         double prevZ = player.getZ();
@@ -320,17 +369,17 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
         syncRotations(player, agent.yaw);
         player.setSprinting(agent.sprinting);
 
-        // JANGAN set hurtMarked = true setiap tick (ini memicu velocity packet & efek teleport/snap)
+        // Jangan set hurtMarked/hasImpulse = true tiap tick agar tidak memicu velocity snap/teleport
         player.hurtMarked = false;
+        player.hasImpulse = false;
         player.setDeltaMovement(dx, agent.verticalVelocity, dz);
         player.move(MoverType.SELF, new Vec3(dx, agent.verticalVelocity, dz));
 
-        // Jika menempel di tanah, reset kecepatan vertikal agar tidak menumpuk
         if (player.onGround() && agent.verticalVelocity < 0.0) {
             agent.verticalVelocity = 0.0;
         }
+        player.fallDistance = 0.0f;
 
-        // Sinkronkan posisi referensi di ServerGamePacketListenerImpl supaya tidak di-rubberband
         if (player.connection != null) {
             player.connection.resetPosition();
         }
@@ -366,6 +415,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
         sender.sendMessage("§6=== Status ServerLoadTest ===");
         sender.sendMessage("§7Bot pemain aktif: §f" + bots.size() + " / " + targetCount);
         sender.sendMessage("§7Total player online (termasuk bot): §f" + Bukkit.getOnlinePlayers().size());
+        sender.sendMessage("§7Auto-accept TP: §f" + teleportAccepts.get() + " §7| Respawn/Mati: §f" + respawnCount);
         sender.sendMessage(String.format("§7TPS (1m/5m/15m): §f%.2f / %.2f / %.2f", tps[0], tps[1], tps[2]));
         sender.sendMessage(String.format("§7MSPT rata-rata: §f%.2f ms", mspt));
         sender.sendMessage("§7Heap JVM: §f" + usedMb + " MB / " + maxMb + " MB");
@@ -397,6 +447,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
             }
         }
         bots.clear();
+        botUuids.clear();
         nmsLevel = null;
         bukkitWorld = null;
         targetCount = 0;
@@ -419,6 +470,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
 
     private static final class BotAgent {
         ServerPlayer handle;
+        final AtomicReference<ServerPlayer> playerRef;
         float yaw;
         int ticksUntilTurn;
         boolean sprinting;
@@ -429,6 +481,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
 
         BotAgent(
             ServerPlayer handle,
+            AtomicReference<ServerPlayer> playerRef,
             float yaw,
             int ticksUntilTurn,
             boolean sprinting,
@@ -438,6 +491,7 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
             int stuckTicks
         ) {
             this.handle = handle;
+            this.playerRef = playerRef;
             this.yaw = yaw;
             this.ticksUntilTurn = ticksUntilTurn;
             this.sprinting = sprinting;
@@ -451,11 +505,33 @@ public class LoadTestPlugin extends JavaPlugin implements CommandExecutor {
     private static final class DummyEmbeddedChannel extends EmbeddedChannel {
         static final SocketAddress LOCAL_ADDR = new InetSocketAddress("127.0.0.1", 0);
 
-        DummyEmbeddedChannel() {
+        DummyEmbeddedChannel(
+            LoadTestPlugin plugin,
+            AtomicReference<ServerPlayer> playerRef,
+            AtomicInteger teleportAccepts
+        ) {
             super();
             pipeline().addLast("discard_outbound", new ChannelOutboundHandlerAdapter() {
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                    // Otomatis balas konfirmasi teleport dari server agar awaitingPositionFromClient di-clear
+                    if (msg instanceof ClientboundPlayerPositionPacket posPacket) {
+                        int teleportId = posPacket.getId();
+                        Runnable acceptTask = () -> {
+                            ServerPlayer current = playerRef.get();
+                            if (current != null && !current.isRemoved() && current.connection != null) {
+                                current.connection.handleAcceptTeleportPacket(
+                                    new ServerboundAcceptTeleportationPacket(teleportId)
+                                );
+                                teleportAccepts.incrementAndGet();
+                            }
+                        };
+                        if (Bukkit.isPrimaryThread()) {
+                            acceptTask.run();
+                        } else if (plugin.isEnabled()) {
+                            Bukkit.getScheduler().runTask(plugin, acceptTask);
+                        }
+                    }
                     ReferenceCountUtil.release(msg);
                     promise.setSuccess();
                 }
